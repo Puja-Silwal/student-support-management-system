@@ -48,12 +48,12 @@ UniCare is a secure Flask and SQLite web application for the Leeds Trinity Unive
    ```powershell
    pip install -r requirements.txt
    ```
-4. Configure `SECRET_KEY` and `ENCRYPTION_KEY` in your process manager or PowerShell session. PowerShell does not load `.env` automatically. Generate a session secret and an encryption key:
+4. Configure `SECRET_KEY` and `ENCRYPTION_KEY` in your process manager or PowerShell session. PowerShell does not load `.env` automatically. For a new database, generate and set keys in the same PowerShell session:
    ```powershell
-   py -c "import secrets; print(secrets.token_urlsafe(32))"
-   py -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   $env:SECRET_KEY = (py -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
+   $env:ENCRYPTION_KEY = (py -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())").Trim()
    ```
-   Set the resulting values as `SECRET_KEY` and `ENCRYPTION_KEY` environment variables, and retain them securely for later runs. UniCare refuses to start if either value is missing. For an existing database, configure the same `ENCRYPTION_KEY` that was used to encrypt its case text; changing it requires a planned key migration.
+   Keep the same values for later runs using a protected process manager or secret store. UniCare refuses to start if either value is missing. For an existing database, configure the same `ENCRYPTION_KEY` that was used to encrypt its case text; changing it requires a planned key migration.
 5. Initialise demonstration accounts:
    ```powershell
    py scripts\seed.py

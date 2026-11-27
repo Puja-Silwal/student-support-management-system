@@ -38,29 +38,7 @@ Run with an isolated in-memory SQLite database. CSRF is disabled only in test co
 
 On 2026-11-27, `.venv\Scripts\python.exe -m pytest -q` completed with **29 passed in 76.44 seconds**.
 
-## Screenshot evidence
-
-Captured from the running local application on 27 November 2026:
-
-| Screen | Evidence |
-|---|---|
-| Student, Staff and Admin entry page | [01-role-portals.png](./evidence/01-role-portals.png) |
-| Student sign-in | [02-student-login.png](./evidence/02-student-login.png) |
-| Staff sign-in | [03-staff-login.png](./evidence/03-staff-login.png) |
-| Admin sign-in | [04-admin-login.png](./evidence/04-admin-login.png) |
-| Student registration | [05-student-registration.png](./evidence/05-student-registration.png) |
-| Student support-area choices | [06-category-selection.png](./evidence/06-category-selection.png) |
-| Complaint details form | [07-category-complaint-form.png](./evidence/07-category-complaint-form.png) |
-| Responsive portal overview | [08-role-portals-final.png](./evidence/08-role-portals-final.png) |
-| Student dashboard with a submitted test case | [09-student-dashboard.png](./evidence/09-student-dashboard.png) |
-| Student case submission and history | [10-student-case-submitted.png](./evidence/10-student-case-submitted.png) |
-| Staff case queue | [11-staff-dashboard.png](./evidence/11-staff-dashboard.png) |
-| Staff case view and management controls | [12-staff-case-view.png](./evidence/12-staff-case-view.png) |
-| Administrator case dashboard | [13-admin-dashboard.png](./evidence/13-admin-dashboard.png) |
-| Administrator user management | [14-admin-user-management.png](./evidence/14-admin-user-management.png) |
-| Administrator audit log | [15-admin-audit-log.png](./evidence/15-admin-audit-log.png) |
-
-Screenshots 09–15 use demo accounts and one clearly labelled synthetic case in a separate evidence database; they do not contain real case information and did not modify the live database.
+Workflow screenshots are kept in the private assessment submission package and omitted from this public repository because screenshots can expose account identifiers. The functional and security test cases above are the reproducible evidence for this public source release.
 
 ## Security test targets
 
