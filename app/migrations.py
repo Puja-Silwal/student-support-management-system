@@ -29,7 +29,7 @@ def _current_version(connection):
     return version or 0
 
 
-def _backup_database(engine):
+def _backup_database(engine, reason=None):
     database_path = engine.url.database
     if not database_path or database_path == ":memory:":
         return None
@@ -40,17 +40,132 @@ def _backup_database(engine):
     if not source_path.is_file():
         return None
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    if reason is None:
+        reason = f"before-schema-v{CURRENT_SCHEMA_VERSION}"
     backup_path = source_path.with_name(
-        f"{source_path.stem}.before-schema-v{CURRENT_SCHEMA_VERSION}.{timestamp}{source_path.suffix}"
+        f"{source_path.stem}.{reason}.{timestamp}{source_path.suffix}"
     )
     source = sqlite3.connect(f"file:{source_path.as_posix()}?mode=ro", uri=True)
-    destination = sqlite3.connect(backup_path)
     try:
-        source.backup(destination)
+        destination = sqlite3.connect(backup_path)
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
     finally:
-        destination.close()
         source.close()
+    return backup_path
+
+
+def validate_audit_database(source_engine, audit_engine):
+    if (
+        source_engine.dialect.name != "sqlite"
+        or audit_engine.dialect.name != "sqlite"
+    ):
+        raise RuntimeError("UniCare audit database migration currently supports SQLite only.")
+
+    source_path = source_engine.url.database
+    audit_path = audit_engine.url.database
+    if (
+        source_path
+        and audit_path
+        and source_path != ":memory:"
+        and audit_path != ":memory:"
+        and Path(source_path).resolve() == Path(audit_path).resolve()
+    ):
+        raise RuntimeError("AUDIT_DATABASE_URL must point to a separate SQLite database.")
+
+
+def migrate_legacy_audit_log(source_engine, audit_engine):
+    validate_audit_database(source_engine, audit_engine)
+
+    source_path = source_engine.url.database
+    source_tables = set(inspect(source_engine).get_table_names())
+    if "audit_log" in source_tables:
+        with source_engine.connect() as source:
+            columns = _column_names(source, "audit_log")
+            required_columns = {
+                "id",
+                "actor_id",
+                "action",
+                "target_type",
+                "target_id",
+                "details",
+                "created_at",
+            }
+            missing_columns = required_columns - columns
+            if missing_columns:
+                raise RuntimeError(
+                    "Legacy audit log is missing required columns: "
+                    + ", ".join(sorted(missing_columns))
+                )
+            ip_address = (
+                "ip_address" if "ip_address" in columns else "NULL AS ip_address"
+            )
+            legacy_rows = [
+                dict(row)
+                for row in source.execute(
+                    text(
+                        "SELECT id, actor_id, action, target_type, target_id, "
+                        f"details, created_at, {ip_address} FROM audit_log ORDER BY id"
+                    )
+                ).mappings()
+            ]
+    else:
+        legacy_rows = []
+
+    audit_columns = (
+        "id, actor_id, action, target_type, target_id, details, created_at, ip_address"
+    )
+    audit_values = (
+        ":id, :actor_id, :action, :target_type, :target_id, :details, "
+        ":created_at, :ip_address"
+    )
+    with audit_engine.begin() as audit:
+        audit.exec_driver_sql(
+            "CREATE TABLE IF NOT EXISTS audit_schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at DATETIME NOT NULL)"
+        )
+        version = audit.execute(
+            text("SELECT MAX(version) FROM audit_schema_migrations")
+        ).scalar_one()
+        if (version or 0) < 1:
+            if legacy_rows:
+                insert = text(
+                    f"INSERT INTO audit_log ({audit_columns}) VALUES ({audit_values})"
+                )
+                audit.execute(insert, legacy_rows)
+            audit.execute(
+                text(
+                    "INSERT INTO audit_schema_migrations (version, applied_at) "
+                    "VALUES (1, :applied_at)"
+                ),
+                {"applied_at": datetime.now(timezone.utc).isoformat()},
+            )
+
+    if "audit_log" not in source_tables:
+        return None
+
+    # Retain the source table until copied rows match and a recoverable backup exists.
+    with audit_engine.connect() as audit:
+        for row in legacy_rows:
+            migrated = audit.execute(
+                text(f"SELECT {audit_columns} FROM audit_log WHERE id = :id"),
+                {"id": row["id"]},
+            ).mappings().one_or_none()
+            if migrated is None or dict(migrated) != row:
+                raise RuntimeError(
+                    f"Audit record {row['id']} was not preserved during migration."
+                )
+
+    backup_path = _backup_database(source_engine, "before-audit-separation")
+    if source_path not in (None, "", ":memory:") and backup_path is None:
+        raise RuntimeError("Could not back up the legacy database before audit migration.")
+
+    with source_engine.begin() as source:
+        if "audit_log" in inspect(source).get_table_names():
+            source.exec_driver_sql('DROP TABLE "audit_log"')
     return backup_path
 
 
@@ -74,6 +189,7 @@ def _split_legacy_names(connection):
         )
 
     if "full_name" in columns:
+        # Legacy data has only one name field, so preserve all remaining tokens as surname.
         rows = connection.execute(
             text('SELECT id, full_name FROM "user"')
         ).all()
@@ -107,6 +223,7 @@ def _migrate_case_notes(connection):
         )
     ).all()
     for case_id, assigned_to_id, stored_note, last_updated in rows:
+        # Raw SQL bypasses EncryptedText's conversion hooks, so convert ciphertext explicitly.
         note = encrypted_text.process_result_value(stored_note, None)
         stored_note = encrypted_text.process_bind_param(note, None)
         author_id = None
@@ -233,6 +350,7 @@ def _backfill_case_assignments(connection):
             },
         )
 
+    # Legacy audit events may omit the current assignment; backfill the case snapshot if needed.
     current_assignments = connection.execute(
         text(
             "SELECT id, assigned_to_id, last_updated FROM support_case "
@@ -272,6 +390,7 @@ def upgrade_schema(engine):
             return None
 
     backup_path = _backup_database(engine)
+    # Keep schema/data changes transactional after making a recoverable copy of the file.
     with engine.begin() as connection:
         connection.exec_driver_sql(
             "CREATE TABLE IF NOT EXISTS schema_migrations "

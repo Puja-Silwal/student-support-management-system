@@ -5,7 +5,7 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 from sqlalchemy.exc import IntegrityError
 
-from app import db
+from app import db, limiter
 from app.audit import record_audit
 from app.models import User
 
@@ -19,6 +19,7 @@ LOGIN_ROLES = {
 
 
 @auth_bp.route("/register", methods=["GET", "POST"])
+@limiter.limit("3 per hour", methods=["POST"])
 def register():
     if current_user.is_authenticated:
         return redirect(url_for("cases.dashboard"))
@@ -99,6 +100,7 @@ def register():
 
 
 @auth_bp.route("/login", methods=["GET", "POST"])
+@limiter.limit("5 per minute", methods=["POST"])
 def login():
     if current_user.is_authenticated:
         return redirect(url_for("cases.dashboard"))
@@ -109,6 +111,7 @@ def login():
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
         user = User.query.filter_by(username=username, is_active=True).first()
+        # The selected portal is only a hint; the stored account role remains authoritative.
         if (
             user is None
             or not user.check_password(password)

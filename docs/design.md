@@ -14,7 +14,9 @@ The application uses a modular Flask Blueprint structure:
 
 SQLite is appropriate for this prototype because it is serverless, portable and suitable for the limited assessment workload. It is not a substitute for external database hardening in a production multi-instance deployment.
 
-The live application stores student, staff, administrator, case, and audit records in one SQLite database. Role separation is enforced by application authorization, not by separate role-specific database files. Automated tests use an in-memory database, and synthetic workflow evidence uses a separate database so neither changes live records.
+The live application stores accounts, cases, notes, case history, and assignments in an operational SQLite database. Audit events are stored in a separate SQLite database configured with `AUDIT_DATABASE_URL`. A startup migration backs up an existing operational database, copies and verifies legacy audit rows, then removes the legacy audit table. Test databases are in-memory; synthetic workflow evidence uses a separate database.
+
+The audit store keeps actor IDs without a cross-database foreign key; the administrator view resolves those IDs against the operational account store. SQLite cannot make writes across two database files atomic, and both files remain accessible to the application process. File separation supports independent storage and backup controls but is not, by itself, a strong security boundary or tamper-proof audit service.
 
 ## Core entities
 
@@ -52,11 +54,15 @@ flowchart LR
         audit["Audit and case-history recording"]
     end
 
-    subgraph TB3["TB-3: Persistent data"]
-        sqlite[("SQLite application database<br/>profiles, password hashes, workflow data,<br/>encrypted case descriptions and staff notes")]
+    subgraph TB3["TB-3: Operational data store"]
+        operational[("Operational SQLite database<br/>profiles, password hashes, workflow data,<br/>encrypted case descriptions and staff notes")]
     end
 
-    subgraph TB4["TB-4: Protected server configuration"]
+    subgraph TB4["TB-4: Audit data store"]
+        auditdb[("Separate SQLite audit database<br/>actor IDs, actions, targets and timestamps")]
+    end
+
+    subgraph TB5["TB-5: Protected server configuration"]
         keys["SECRET_KEY and ENCRYPTION_KEY<br/>provided through environment configuration"]
     end
 
@@ -64,16 +70,16 @@ flowchart LR
     routes --> checks
     checks --> workflow
     workflow --> protectedFields
-    protectedFields -->|"Authorized reads and writes"| sqlite
+    protectedFields -->|"Authorized reads and writes"| operational
     workflow --> audit
-    audit --> sqlite
+    audit --> auditdb
     keys -.->|"Session signing and field encryption"| checks
     keys -.->|"Field encryption and decryption"| protectedFields
 ```
 
 ## UML class diagram
 
-The diagram shows the persistent entities and their principal relationships. Optional user relationships represent records that can have no author or actor, such as a system-generated audit entry or an unassignment event.
+The diagram shows the persistent entities and their principal relationships. Optional user relationships represent records that can have no author, such as a system-generated case note or an unassignment event. The audit actor relationship is resolved by ID in application code because the audit store has no cross-database foreign key.
 
 ```mermaid
 classDiagram
@@ -155,12 +161,14 @@ classDiagram
 - SQLite foreign keys and unique constraints protect core data relationships.
 - SQLite foreign-key enforcement is enabled for every application connection. A versioned startup migration upgrades existing SQLite files and creates a timestamped backup before changing a legacy schema.
 - User names are stored as first name and surname; a compatibility `full_name` property preserves existing display, search and account-seeding call sites.
-- Audit entries support accountability but do not store passwords or free-text secrets.
+- Audit entries support accountability in a separate database and do not store passwords or free-text secrets. Actor IDs are resolved in the operational database at display time.
+- Login and registration requests are rate limited by client IP, and request bodies are capped at 1 MiB. The default in-memory limit store is suitable for local development only.
 - Errors use generic authentication responses to avoid account enumeration.
 
 ## Limitations
 
 - No production identity provider or MFA
-- No in-app rate limiting
+- In-memory rate-limit state is per process and resets on restart; production multi-worker deployments need shared storage or equivalent reverse-proxy controls.
+- Audit writes and operational-data writes span two SQLite files and are not atomic; a production system requiring transactional audit guarantees should use a shared database transaction or an outbox design.
 - No database backup automation
 - No encrypted transport locally unless HTTPS is placed in front of the process

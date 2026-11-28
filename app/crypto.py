@@ -31,6 +31,7 @@ class EncryptedText(TypeDecorator):
         if not key:
             raise RuntimeError("ENCRYPTION_KEY is not configured.")
         try:
+            # Fernet requires a URL-safe 32-byte key derived from the configured secret.
             return base64.urlsafe_b64encode(
                 hashlib.sha256(key.encode("utf-8")).digest()
             )

@@ -25,6 +25,10 @@ Run with an isolated in-memory SQLite database. CSRF is disabled only in test co
 | Assignment history | Claiming and changing an assignment creates a durable history record |
 | SQLite integrity | Foreign-key enforcement rejects orphan case records |
 | Schema migration | Legacy records and encrypted content survive a backed-up, repeatable migration |
+| Audit database migration | Legacy audit rows are verified in the separate audit database before the old table is removed |
+| Audit attribution | The administrator audit view resolves actor IDs against the operational account database |
+| Request throttling | Repeated login and registration POSTs receive HTTP 429 at the configured per-IP limits |
+| Request size | Bodies larger than 1 MiB receive HTTP 413 |
 | Invalid case input | Unsupported category is rejected |
 | Object-level authorisation | Student cannot view another student's case |
 | Role restrictions | Student cannot use staff update or administrator routes |
@@ -34,11 +38,38 @@ Run with an isolated in-memory SQLite database. CSRF is disabled only in test co
 | Administrator filters | Administrator can search users and filter by role and account status |
 | Role administration | Administrator can change another user's role but not their own |
 
+## Test levels
+
+- **Unit-level checks:** password hash generation and verification.
+- **Integration tests:** Flask routes, role authorisation, SQL persistence, migrations, audit records, throttling and request limits.
+- **End-to-end tests:** Playwright drives a real browser through registration, student case submission, staff assignment/update, staff-note privacy, role denial and administrator audit review.
+
 ## Latest run
 
-On 2026-11-27, `.venv\Scripts\python.exe -m pytest -q` completed with **29 passed in 84.70 seconds**.
+On 2026-11-27, `.venv\Scripts\python.exe -m pytest -q` completed with **37 passed in 103.85 seconds**: 34 existing unit/integration tests, 2 Playwright end-to-end tests and 1 bounded availability test.
 
-Workflow screenshots are kept in the private assessment submission package and omitted from this public repository because screenshots can expose account identifiers. The functional and security test cases above are the reproducible evidence for this public source release.
+## Browser end-to-end tests
+
+The Playwright suite runs the application on an ephemeral local port with isolated SQLite files and CSRF enabled. It covers student registration and privilege boundaries, a student-to-staff case workflow, staff-only note privacy, and administrator audit review. It uses synthetic users and case text only.
+
+Install the browser once, then run the browser tests:
+
+```powershell
+py -m playwright install chromium
+pytest -q tests\e2e
+```
+
+Run the complete suite, including browser tests, with:
+
+```powershell
+pytest -q
+```
+
+## Bounded local availability check
+
+`test_authenticated_case_dashboard_remains_available_under_bounded_load` sent 25 authenticated dashboard requests with five concurrent workers against 50 synthetic cases in a local, single-process Flask server backed by temporary SQLite files. All 25 requests returned HTTP 200; measured latency was p50 65.9 ms, p95 289.5 ms, and maximum 306.1 ms on this development machine.
+
+This is a small local availability smoke test, not a network-flood, write-contention, multi-worker, or production-capacity test. It does not establish a production concurrency limit. SQLite remains appropriate only for the limited assessment workload; higher-concurrency deployment needs a managed server database, shared rate-limit storage, and production-like load testing.
 
 ## Security test targets
 
@@ -52,10 +83,11 @@ Workflow screenshots are kept in the private assessment submission package and o
 - CSRF is enabled outside test configuration.
 - Input length and allowlists are rejected.
 - Audit entries are created for significant actions.
+- Login and registration POSTs are throttled, and request bodies above 1 MiB are rejected.
 
 ## STRIDE threat-to-test traceability
 
-The test names below are in `tests/test_app.py`. Results refer to the full 28-test run recorded above; the suite passed on 2026-11-27. A passing test demonstrates the stated scenario only and does not prove that the system is immune to the broader threat.
+Flask test-client cases are in `tests/test_app.py`; browser and availability checks are in `tests/e2e/`. Results refer to the latest full run recorded above. A passing test demonstrates the stated scenario only and does not prove that the system is immune to the broader threat.
 
 | STRIDE threat | Business risk | Test evidence | Result and residual risk |
 |---|---|---|---|
@@ -63,7 +95,7 @@ The test names below are in `tests/test_app.py`. Results refer to the full 28-te
 | Tampering | A user could alter a request, omit CSRF protection, or forge assignment/status changes. | `test_csrf_rejects_post_without_token`; `test_student_can_edit_new_unassigned_case_and_see_safe_history`; `test_student_case_submission_rejects_invalid_category`; `test_staff_cannot_forge_case_assignment`; `test_sqlite_foreign_keys_reject_orphan_case_notes` | Passed. These tests cover selected request and database integrity controls, not every possible tampering attempt. |
 | Repudiation | A user could dispute a submission or assignment change. | `test_student_can_withdraw_new_case_without_deleting_history` checks the withdrawal audit record; `test_administrator_assignment_changes_are_recorded` checks durable assignment history. | Passed. The tests do not verify every audit event, field, or operational log-retention process. |
 | Information disclosure | A student or staff member could read another person's case or a staff-only note; a database reader could view protected free text. | `test_student_cannot_view_another_students_case`; `test_staff_cannot_view_case_assigned_to_another_staff`; `test_student_can_edit_new_unassigned_case_and_see_safe_history`; `test_student_can_create_case`; `test_staff_can_claim_and_update_unassigned_case` | Passed. Tests verify selected authorization and at-rest encryption behaviours; host compromise or encryption-key exposure remains a risk. |
-| Denial of service | Excessive requests could make support workflows unavailable. | No rate-limit or load test is currently implemented. `test_registration_rejects_invalid_input` checks invalid registration values but does not demonstrate resistance to request flooding. | Not tested. Application-level login throttling and load testing remain outstanding; host-level protections are required. |
+| Denial of service | Excessive requests could make support workflows unavailable. | `test_login_and_registration_limits_repeated_posts`; `test_request_body_size_is_bounded`; `test_authenticated_case_dashboard_remains_available_under_bounded_load` | Passed for bounded local test-client and 25-request dashboard checks. The measured check used five workers and 50 synthetic cases; it does not demonstrate network-flood resistance or production capacity. Per-IP counters use in-memory storage by default; broader deployment needs shared storage and host/reverse-proxy controls. |
 | Elevation of privilege | A student could reach administrator/staff functions, or an account could grant itself unauthorized privileges. | `test_student_cannot_use_staff_or_admin_routes`; `test_role_portal_selection_and_role_matched_login`; `test_administrator_cannot_change_own_role`; `test_staff_cannot_forge_case_assignment` | Passed. The tests cover these routes and role-changing cases, not compromised administrator credentials. |
 
 This mapping records verified coverage and gaps; it does not claim that every STRIDE threat has been mitigated or tested.

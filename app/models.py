@@ -146,12 +146,14 @@ class CaseAssignment(db.Model):
 
 
 class AuditLog(db.Model):
+    __bind_key__ = "audit"
     __table_args__ = (
         Index("ix_audit_log_target_created", "target_type", "target_id", "created_at"),
     )
 
     id = db.Column(db.Integer, primary_key=True)
-    actor_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    # This ID refers to the operational database; SQLite binds cannot enforce a cross-file FK.
+    actor_id = db.Column(db.Integer, nullable=True)
     action = db.Column(db.String(100), nullable=False)
     target_type = db.Column(db.String(50), nullable=False)
     target_id = db.Column(db.Integer, nullable=True)
@@ -162,6 +164,4 @@ class AuditLog(db.Model):
         default=lambda: datetime.now(timezone.utc),
     )
     ip_address = db.Column(db.String(45), nullable=True)
-
-    actor = db.relationship("User")
 

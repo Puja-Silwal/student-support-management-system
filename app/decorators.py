@@ -10,6 +10,7 @@ def role_required(*roles):
         def wrapped_view(*args, **kwargs):
             if not current_user.is_authenticated:
                 abort(401)
+            # Enforce authorization on every request, not just through navigation links.
             if current_user.role not in roles:
                 abort(403)
             return view(*args, **kwargs)

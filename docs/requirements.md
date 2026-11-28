@@ -47,6 +47,7 @@ BO-4: Enable administrators to manage accounts and obtain an oversight audit tra
 | SR-10 | Account disablement is available without deleting accountability records. | Abuse and audit loss | Admin workflow test |
 | SR-11 | SQLite foreign-key checks are enabled on every application database connection. | Orphaned or inconsistent records | Foreign-key integration test |
 | SR-12 | Existing SQLite schemas are upgraded through a versioned migration after a pre-upgrade backup. | Data loss during schema changes | Migration preservation and repeat-run test |
+| SR-13 | Login and registration requests are rate limited by client IP, and request bodies are capped at 1 MiB. | Credential attacks, automated account creation, and oversized-request resource use | Bounded repeated-request and oversized-body tests |
 
 ## Stakeholder needs
 
