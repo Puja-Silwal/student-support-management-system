@@ -35,6 +35,7 @@ UniCare is a secure Flask and SQLite web application for the Leeds Trinity Unive
 - Werkzeug password hashing (scrypt)
 - Fernet-compatible application-layer encryption
 - Pytest
+- Playwright for browser-driven end-to-end tests
 
 ## Setup
 
@@ -48,12 +49,12 @@ UniCare is a secure Flask and SQLite web application for the Leeds Trinity Unive
    ```powershell
    pip install -r requirements.txt
    ```
-4. Configure `SECRET_KEY` and `ENCRYPTION_KEY` in your process manager or PowerShell session. PowerShell does not load `.env` automatically. For a new database, generate and set keys in the same PowerShell session:
+4. Configure `SECRET_KEY` and `ENCRYPTION_KEY` in your process manager or PowerShell session. PowerShell does not load `.env` automatically. The application database defaults to `sqlite:///unicare.db`, the separate audit database to `sqlite:///unicare-audit.db`, and local rate-limit storage to `memory://`; set `DATABASE_URL`, `AUDIT_DATABASE_URL`, and `RATELIMIT_STORAGE_URI` to override them. When using a non-default application database, also configure a separate `AUDIT_DATABASE_URL`; startup rejects a shared file. Generate a session secret and an encryption key:
    ```powershell
-   $env:SECRET_KEY = (py -c "import secrets; print(secrets.token_urlsafe(32))").Trim()
-   $env:ENCRYPTION_KEY = (py -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())").Trim()
+   py -c "import secrets; print(secrets.token_urlsafe(32))"
+   py -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
-   Keep the same values for later runs using a protected process manager or secret store. UniCare refuses to start if either value is missing. For an existing database, configure the same `ENCRYPTION_KEY` that was used to encrypt its case text; changing it requires a planned key migration.
+   Set the resulting values as `SECRET_KEY` and `ENCRYPTION_KEY` environment variables, and retain them securely for later runs. UniCare refuses to start if either value is missing. For an existing database, configure the same `ENCRYPTION_KEY` that was used to encrypt its case text; changing it requires a planned key migration.
 5. Initialise demonstration accounts:
    ```powershell
    py scripts\seed.py
@@ -64,7 +65,7 @@ UniCare is a secure Flask and SQLite web application for the Leeds Trinity Unive
    ```
 7. Open `http://127.0.0.1:5000`.
 
-On startup, an existing database is upgraded once. A timestamped copy is kept beside the SQLite database before legacy schema changes; keep this backup private because it contains application data. Existing encrypted case text requires the same `ENCRYPTION_KEY` that was used before the upgrade.
+On startup, an existing database is upgraded once. Before legacy audit records are moved to the separate audit database, a timestamped backup is kept beside the application database; the migration verifies the copied records before removing the old audit table. Keep this backup private because it contains application data. Existing encrypted case text requires the same `ENCRYPTION_KEY` that was used before the upgrade.
 
 ## Demonstration Accounts
 
@@ -73,8 +74,13 @@ Run `py scripts\seed.py` to create synthetic administrator, staff and student ac
 ## Tests
 
 ```powershell
+py -m playwright install chromium
 pytest -v --cov=app --cov-report=term-missing
 ```
+
+## Version control workflow
+
+Use `main` as the release-ready branch and short-lived `feature/<topic>` branches for isolated work. Keep commits focused and descriptive, run the complete test suite before merging, and never commit secrets, local databases, or private workflow screenshots.
 
 ## Security Configuration
 
@@ -82,8 +88,9 @@ pytest -v --cov=app --cov-report=term-missing
 - Store `SECRET_KEY` and `ENCRYPTION_KEY` outside source control.
 - Back up the encryption key separately; losing it makes encrypted fields unrecoverable.
 - Deploy behind HTTPS. Set `FLASK_ENV=production` so secure session cookies are enabled.
+- Rate limits use in-memory storage by default for local use. Configure a shared backend such as Redis with `RATELIMIT_STORAGE_URI` for multi-worker deployments.
 - Change the default administrator password immediately.
-- Restrict file-system and database permissions on the host.
+- Restrict file-system permissions on the host for both database files and their backups.
 
 ## Project Documents
 

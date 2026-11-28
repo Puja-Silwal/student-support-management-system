@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 from app import create_app, db
@@ -21,6 +22,8 @@ def app():
     app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "SQLALCHEMY_BINDS": {"audit": "sqlite:///:memory:"},
+        "RATELIMIT_STORAGE_URI": "memory://",
         "WTF_CSRF_ENABLED": False,
         "SECRET_KEY": "test-secret",
         "ENCRYPTION_KEY": "test-encryption-key",
@@ -43,7 +46,8 @@ def app():
     with app.app_context():
         db.session.remove()
         db.drop_all()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 @pytest.fixture
@@ -120,10 +124,39 @@ def test_invalid_login_and_logout(client):
     assert response.location.startswith("/login?next=")
 
 
+def test_login_and_registration_limits_repeated_posts(client):
+    login_responses = [
+        client.post("/login", data={"username": "missing", "password": "wrong"})
+        for _ in range(6)
+    ]
+    assert [response.status_code for response in login_responses] == [
+        200, 200, 200, 200, 200, 429
+    ]
+
+    registration_responses = [
+        client.post("/register", data={})
+        for _ in range(4)
+    ]
+    assert [response.status_code for response in registration_responses] == [
+        200, 200, 200, 429
+    ]
+
+
+def test_request_body_size_is_bounded(client):
+    response = client.post(
+        "/login",
+        data=b"x" * (1024 * 1024 + 1),
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert response.status_code == 413
+
+
 def test_csrf_rejects_post_without_token():
     csrf_app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+        "SQLALCHEMY_BINDS": {"audit": "sqlite:///:memory:"},
+        "RATELIMIT_STORAGE_URI": "memory://",
         "SECRET_KEY": "csrf-test-secret",
         "ENCRYPTION_KEY": "csrf-test-encryption-key",
         "WTF_CSRF_ENABLED": True,
@@ -138,7 +171,8 @@ def test_csrf_rejects_post_without_token():
         with csrf_app.app_context():
             db.session.remove()
             db.drop_all()
-            db.engine.dispose()
+            for engine in db.engines.values():
+                engine.dispose()
 
 
 def test_app_requires_secret_keys(monkeypatch):
@@ -146,6 +180,33 @@ def test_app_requires_secret_keys(monkeypatch):
     monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
     with pytest.raises(RuntimeError, match="Configure SECRET_KEY and ENCRYPTION_KEY"):
         create_app({"SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:"})
+
+
+def test_custom_database_requires_a_separate_audit_database(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="Set AUDIT_DATABASE_URL"):
+        create_app({
+            "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+            "SECRET_KEY": "test-secret",
+            "ENCRYPTION_KEY": "test-encryption-key",
+        })
+
+
+def test_audit_database_cannot_share_the_application_database(tmp_path):
+    database_path = tmp_path / "shared.db"
+    database_uri = "sqlite:///" + database_path.as_posix()
+    with pytest.raises(
+        RuntimeError,
+        match="AUDIT_DATABASE_URL must point to a separate",
+    ):
+        create_app({
+            "SQLALCHEMY_DATABASE_URI": database_uri,
+            "SQLALCHEMY_BINDS": {"audit": database_uri},
+            "SECRET_KEY": "test-secret",
+            "ENCRYPTION_KEY": "test-encryption-key",
+        })
+    assert not database_path.exists()
 
 
 def test_student_can_register_and_sign_in(client, app):
@@ -308,9 +369,12 @@ def test_versioned_migration_preserves_legacy_records(app, tmp_path):
         )
 
     database_uri = "sqlite:///" + str(legacy_path).replace("\\", "\\\\")
+    audit_uri = "sqlite:///" + (tmp_path / "audit.db").as_posix()
     migrated_app = create_app({
         "TESTING": True,
         "SQLALCHEMY_DATABASE_URI": database_uri,
+        "SQLALCHEMY_BINDS": {"audit": audit_uri},
+        "RATELIMIT_STORAGE_URI": "memory://",
         "SECRET_KEY": "migration-test-secret",
         "ENCRYPTION_KEY": app.config["ENCRYPTION_KEY"],
         "WTF_CSRF_ENABLED": False,
@@ -328,6 +392,8 @@ def test_versioned_migration_preserves_legacy_records(app, tmp_path):
                 case_id=case.id, action="assigned", staff_id=2
             ).count() == 1
             assert AuditLog.query.count() == 3
+            assert "audit_log" not in inspect(db.engine).get_table_names()
+            assert "audit_log" in inspect(db.engines["audit"]).get_table_names()
             columns = {row[1] for row in db.session.execute(
                 db.text('PRAGMA table_info("user")')
             )}
@@ -345,10 +411,12 @@ def test_versioned_migration_preserves_legacy_records(app, tmp_path):
             assert CaseNote.query.count() == 1
 
         assert list(tmp_path.glob("legacy.before-schema-v1.*.db"))
+        assert list(tmp_path.glob("legacy.before-audit-separation.*.db"))
     finally:
         with migrated_app.app_context():
             db.session.remove()
-            db.engine.dispose()
+            for engine in db.engines.values():
+                engine.dispose()
 
 
 def test_case_dashboard_search_and_date_filters(client):
@@ -384,6 +452,22 @@ def test_staff_can_search_authorised_cases(client):
     assert response.status_code == 200
     assert b"#1" in response.data
     assert b"Test Student" in response.data
+
+
+def test_admin_audit_page_resolves_actors_across_databases(client):
+    login(client, "student")
+    client.post("/cases/new", data={
+        "category": "Academic",
+        "description": "I need advice about my upcoming assessment.",
+    })
+    client.post("/logout")
+    login(client, "admin")
+
+    response = client.get("/admin/audit")
+
+    assert response.status_code == 200
+    assert b"Test Student" in response.data
+    assert b"Test Admin" in response.data
 
 
 def test_student_can_edit_new_unassigned_case_and_see_safe_history(client, app):

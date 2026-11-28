@@ -151,4 +151,11 @@ def update_user_role(user_id):
 @role_required("administrator")
 def audit():
     entries = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(500).all()
-    return render_template("admin/audit.html", entries=entries)
+    actor_ids = {entry.actor_id for entry in entries if entry.actor_id is not None}
+    actors = {}
+    if actor_ids:
+        actors = {
+            user.id: user
+            for user in User.query.filter(User.id.in_(actor_ids)).all()
+        }
+    return render_template("admin/audit.html", entries=entries, actors=actors)

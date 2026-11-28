@@ -175,6 +175,7 @@ def edit_case(case_id):
         if category not in CATEGORIES or len(description) < 20 or len(description) > 5000:
             flash("Choose a valid category and enter 20 to 5,000 characters.", "danger")
         else:
+            # Repeat ownership/state checks in the UPDATE to guard against stale prechecks.
             result = db.session.execute(
                 db.update(SupportCase)
                 .where(
@@ -215,6 +216,7 @@ def withdraw_case(case_id):
         flash("Only new, unassigned requests can be withdrawn.", "warning")
         return redirect(url_for("cases.view_case", case_id=case.id))
 
+    # Withdrawal preserves the case and its history instead of deleting the record.
     result = db.session.execute(
         db.update(SupportCase)
         .where(
@@ -255,6 +257,7 @@ def view_case(case_id):
     case_notes = []
     assignments = []
     if current_user.role in ("staff", "administrator"):
+        # Students receive history only; internal notes and assignment details stay staff-only.
         case_notes = CaseNote.query.filter_by(case_id=case.id).order_by(
             CaseNote.created_at, CaseNote.id
         ).all()
@@ -286,6 +289,7 @@ def claim_case(case_id):
     if case.assigned_to_id is not None:
         abort(403)
 
+    # The conditional update ensures only one concurrent staff claim can succeed.
     result = db.session.execute(
         db.update(SupportCase)
         .where(
@@ -406,6 +410,7 @@ def archive_case(case_id):
     case = db.session.get(SupportCase, case_id)
     if not case:
         abort(404)
+    # Close cases instead of deleting them to preserve audit and history records.
     previous_status = case.status
     case.status = "Closed"
     record_audit(current_user.id, "CASE_ARCHIVED", "SupportCase", case.id)
